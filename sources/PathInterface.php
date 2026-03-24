@@ -28,9 +28,7 @@ interface PathInterface
                                 ?bool $isAbsolutePath = null,
                                 ?bool $hasTrailingSeparator = null);
 
-    public function validateAtom($value);
-
-    public function toString(bool $hasTrailingSeparator = false);
+    public function toString(bool $hasTrailingSeparator = false): string;
     public function __toString();
 
     public function setAbsolutePath(bool $is_present = true);
@@ -43,7 +41,7 @@ interface PathInterface
     public function join($data);
     public function joinName($data);
 
-    public function isPresent():bool;
+    public function isDirectory():bool;
     public function makePath(int $access_rights = 0777):bool;
 
     public function isFile():bool;

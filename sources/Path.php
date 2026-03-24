@@ -17,7 +17,12 @@ class Path implements PathInterface
 
     public ?bool $isAbsolutePath;
 
-    public function validateAtom(mixed $value):mixed
+    /**
+     * @param mixed $value
+     *
+     * @return mixed
+     */
+    private function validateAtom(mixed $value):mixed
     {
         if (is_string($value)) {
             if ($value === '') {
@@ -45,7 +50,8 @@ class Path implements PathInterface
     /**
      * Экспорт экземпляра Path в строку
      *
-     * @param null $hasTrailingSeparator
+     * @param bool|null $hasTrailingSeparator
+     *
      * @return string
      */
     private function export(?bool $hasTrailingSeparator = null): string
@@ -72,11 +78,20 @@ class Path implements PathInterface
         return $path;
     }
 
+
+    /**
+     * @param bool $hasTrailingSeparator
+     *
+     * @return string
+     */
     public function toString(bool $hasTrailingSeparator = false): string
     {
         return $this->export($hasTrailingSeparator);
     }
 
+    /**
+     * @return string
+     */
     public function __toString(): string
     {
         return $this->toString();
@@ -86,9 +101,10 @@ class Path implements PathInterface
      * Мутирует текущий инстанс - устанавливает флаг "завершающий слэш"
      *
      * @param bool $is_present
+     *
      * @return $this
      */
-    public function setTrailingSeparator($is_present = true):Path
+    public function setTrailingSeparator(bool $is_present = true):Path
     {
         $this->hasTrailingSeparator = (bool)$is_present;
         return $this;
@@ -110,9 +126,10 @@ class Path implements PathInterface
      * Мутирует инстанс - устанавливает опции
      *
      * @param array $options
+     *
      * @return Path
      */
-    public function setOptions($options = []): Path
+    public function setOptions(array $options = []): Path
     {
         if (isset($options['isAbsolute'])) {
             $this->isAbsolutePath = (bool)$options['isAbsolute'];
@@ -228,7 +245,8 @@ class Path implements PathInterface
     }
 
     /**
-     * @param $data
+     * @param mixed $data
+     *
      * @return Path
      */
     public function joinName(mixed $data): Path
@@ -244,7 +262,10 @@ class Path implements PathInterface
         );
     }
 
-    public function isPresent(): bool
+    /**
+     * @return bool
+     */
+    public function isDirectory(): bool
     {
         return is_dir($this->toString());
     }
