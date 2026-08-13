@@ -17,7 +17,7 @@
     "autoload": {
         "psr-4": {
             "Arris\\Entity\\": "sources",
-            "Arris\\Entity\\Tests": "tests"
+            "Arris\\Entity\\Tests\\": "tests"
         }
     },
     "require": {
