@@ -30,9 +30,15 @@ $path = Path::create('uploads/images');
 echo $path->toString(); // uploads/images
 
 // Соединить с подпутём.
-// join() по умолчанию = каталог (завершающий '/'); для файла — trailingSeparator: false
+// join() по умолчанию = каталог завершающий '/'; для файла — trailingSeparator: false
+// не используйте такой способ, правильно - ниже
 $full = Path::create('/var/www')->join('html/index.php', trailingSeparator: false);
 echo $full; // /var/www/html/index.php
+
+// Правильный способ для файлов
+$full = Path::create('/var/www')->join('html')->joinName('index.php');
+echo $full; // /var/www/html/index.php
+
 ```
 
 ---
@@ -66,15 +72,21 @@ $copy = new Path($existingPath);
 | `foo/bar/`      | `false`         | `true`               |
 | `/foo/bar/`     | `true`          | `true`               |
 | `foo/bar`       | `false`/`null`  | `false`              |
-| `` (пустая)     | `true`          | `null`               |
+| `` (пустая)     | `true`          | `false` (путь → `/`) |
+| `/`             | `true`          | `false`              |
 
-Множественные слэши автоматически схлопываются: `foo//bar///baz` → `foo/bar/baz`.
+Схлопываются:
+- множественные слэши: `foo//bar///baz` → `foo/bar/baz`
+- точки `.` → ``
+- `../foo` или `foo/..` → `.` → ``
 
 ### Фабричные методы `create()` / `from()`
 
 ```php
 Path::create(string|array|Path $path, ?bool $isAbsolutePath = null, ?bool $hasTrailingSeparator = null): Path
+
 Path::from(string|array|Path $path, ?bool $isAbsolutePath = null, ?bool $hasTrailingSeparator = null): Path
+
 ```
 
 Эквивалентны конструктору (и друг другу), но удобнее для цепочек вызовов:
@@ -131,6 +143,7 @@ echo new Path('/etc/nginx'); // /etc/nginx
 $base = new Path('/var/www');
 $dir  = $base->join('html');           // /var/www/html/
 $file = $base->join('html/index.php', trailingSeparator: false); // /var/www/html/index.php
+$file = $base->join('html/index.php', trailingSeparator: true); // /var/www/html/index.php/
 
 // Можно передать массив, строку или Path
 $base->join(['assets', 'css']);  // /var/www/assets/css/
@@ -268,6 +281,7 @@ $created = (new Path('/tmp/app/cache'))->makePath(0755);
 - Сегмент `.` (точка) нейтрализуется при нормализации и не попадает в `$atoms` (раньше превращался во внутренний пустой атом `''`).
 - Пустой атом (`''`) в середине массива сегментов при проходе через `validateAtom` не добавляется в `$atoms`.
 - Публичное свойство `$atoms` можно мутировать напрямую — но при экспорте (`toString`) атомы всё равно нормализуются, так что `'..'`/`'.'` не уйдут в итоговую строку.
+- Пустая строка и `'/'` дают абсолютный корень: `isAbsolutePath = true`, пустой `$atoms`, `toString()` → `/`. `hasTrailingSeparator` при этом сбрасывается в `false` (на пустом пути флаг не имеет смысла).
 
 ---
 
