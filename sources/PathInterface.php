@@ -9,26 +9,11 @@ interface PathInterface
      */
     public const ATOM_SEPARATOR = '/';
 
-    /**
-     * The character used to separate path name atoms.
-     */
-    public const EXTENSION_SEPARATOR = '.';
-
-    /**
-     * The atom used to represent 'parent'.
-     */
-    const PARENT_ATOM = '..';
-
-    /**
-     * The atom used to represent 'self'.
-     */
-    public const SELF_ATOM = '.';
-
     public function __construct(Path|string|array $path,
                                 ?bool $isAbsolutePath = null,
                                 ?bool $hasTrailingSeparator = null);
 
-    public function toString(bool $hasTrailingSeparator = false): string;
+    public function toString(?bool $hasTrailingSeparator = null): string;
     public function __toString();
 
     public function setAbsolutePath(bool $is_present = true);
@@ -38,7 +23,10 @@ interface PathInterface
     public static function create(Path|string|array $path,
                                   ?bool $isAbsolutePath = null,
                                   ?bool $hasTrailingSeparator = null);
-    public function join($data);
+    public static function from(Path|string|array $path,
+                                ?bool $isAbsolutePath = null,
+                                ?bool $hasTrailingSeparator = null);
+    public function join($data, ?bool $trailingSeparator = null);
     public function joinName($data);
 
     public function isDirectory():bool;

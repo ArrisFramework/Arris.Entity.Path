@@ -37,46 +37,12 @@ class PathTest extends TestCase
         $path = new Path('foo/bar/');
 
         $this->assertTrue($path->hasTrailingSeparator);
+
         // toString(false) НЕ должен добавлять слэш по умолчанию
         $this->assertSame('foo/bar', $path->toString(false));
+
         // toString(true) должен добавлять
         $this->assertSame('foo/bar/', $path->toString(true));
-    }
-
-    // =========================================================================
-    // URL-костыль :// → :|| → ://
-    // Неочевидно: конструктор меняет ://, export() меняет обратно.
-    // Важно проверить, что двойной проход (create → toString) не ломает URL.
-    // =========================================================================
-
-    public function testUrlSchemePreservedRoundTrip(): void
-    {
-        $path = new Path('https://example.com/foo/bar');
-
-        // Убеждаемся, что внутри хранится :|| (костыль сработал)
-        $this->assertStringContainsString(':||', implode('/', $path->atoms));
-
-        // И что при экспорте он конвертируется обратно в ://
-        $this->assertSame('https://example.com/foo/bar', $path->toString());
-    }
-
-    public function testUrlSchemeViaCreate(): void
-    {
-        // create() принимает Path-инстанс — toString(true) передаёт ://,
-        // затем конструктор снова меняет на :||. Двойной проход не должен ломать.
-        $original = new Path('ftp://storage.local/files');
-        $copy     = Path::create($original);
-
-        $this->assertSame($original->toString(), $copy->toString());
-    }
-
-    public function testDoubleSlashInUrlNotCollapsed(): void
-    {
-        // Обычные // схлопываются, но :// — нет.
-        $path = new Path('https://cdn.example.com/a//b');
-
-        // // после домена должна схлопнуться (это путь, не схема)
-        $this->assertSame('https://cdn.example.com/a/b', $path->toString());
     }
 
     // =========================================================================
@@ -96,7 +62,8 @@ class PathTest extends TestCase
         $path   = new Path(['root', 'dir']);
         $joined = $path->join(['sub', 'path']);
 
-        $this->assertSame('root/dir/sub/path', $joined->toString());
+        // join() по умолчанию трактует данные как каталог → завершающий '/'
+        $this->assertSame('root/dir/sub/path/', $joined->toString());
     }
 
     public function testValidateAtomWithPathInterface(): void
@@ -112,16 +79,12 @@ class PathTest extends TestCase
     public function testValidateAtomWithDotSkipped(): void
     {
         // validateAtom('.') возвращает '' (пустую строку).
-        // Затем проверка !is_null($_atom) пропускает '' — атом добавляется.
-        // Это значит '.' превращается в пустой сегмент — проверим поведение.
+        // Затем нормализация нейтрализует пустые атомы — '.' исчезает из пути.
         $path = new Path(['foo', '.', 'bar']);
 
-        // '.' → '' → добавляется как пустой атом
-        $this->assertContains('', $path->atoms);
-        // В строке появится двойной разделитель, который схлопывается в export()
-        // (если нет :||). Итог зависит от того, есть ли :|| — здесь нет.
-        $result = $path->toString();
-        $this->assertStringNotContainsString('//', $result);
+        $this->assertNotContains('', $path->atoms);
+        $this->assertNotContains('.', $path->atoms);
+        $this->assertSame('foo/bar', $path->toString());
     }
 
     public function testValidateAtomEmptyStringReturnsNull(): void
@@ -136,11 +99,11 @@ class PathTest extends TestCase
     }
 
     // =========================================================================
-    // create() — статический фабричный метод
+    // create() / from() — статический фабричный метод
     //
-    // Неочевидно: если передать Path-инстанс, он преобразуется в строку
-    // через toString(true) (с трейлинг-слэшем!), а затем снова парсится.
-    // Флаги isAbsolutePath и hasTrailingSeparator могут "сдвинуться".
+    // Делегирует в __construct. Если передать Path-инстанс, он стрингифицируется
+    // иммутабельно (toString с текущим трейлинг-сепаратором) — исходник не
+    // мутируется, флаги round-trip'ятся через строку.
     // =========================================================================
 
     public function testCreateFromPathInstancePreservesAbsoluteFlag(): void
@@ -149,7 +112,17 @@ class PathTest extends TestCase
         $copy     = Path::create($original);
 
         $this->assertTrue($copy->isAbsolutePath);
+        $this->assertTrue($copy->hasTrailingSeparator);
         $this->assertSame($original->toString(), $copy->toString());
+    }
+
+    public function testCreateFromPathInstanceDoesNotMutateSource(): void
+    {
+        $source = new Path('a/b/');
+        Path::create($source);
+
+        $this->assertTrue($source->hasTrailingSeparator);
+        $this->assertSame(['a', 'b'], $source->atoms);
     }
 
     public function testCreateFromArrayCallsConstructor(): void
@@ -180,23 +153,33 @@ class PathTest extends TestCase
 
     public function testJoinWithStringExplodesOnDirectorySeparator(): void
     {
-        // join(string) сначала делает explode(DIRECTORY_SEPARATOR, $data),
-        // затем передаёт результирующий МАССИВ как один атом.
-        // На UNIX DIRECTORY_SEPARATOR == '/' — поведение может удивить.
+        // join(string) режется по ATOM_SEPARATOR в dataToAtoms().
         $path   = new Path('base');
         $joined = $path->join('sub/dir');
 
-        // 'sub/dir' разбивается в ['sub', 'dir'], это становится одним атомом-массивом,
-        // validateAtom превратит его в 'sub/dir' через create()->toString()
-        $this->assertSame('base/sub/dir', $joined->toString());
+        // join() по умолчанию = каталог → завершающий '/'
+        $this->assertSame('base/sub/dir/', $joined->toString());
     }
 
-    public function testJoinPreservesTrailingSeparator(): void
+    public function testJoinSetsTrailingSeparatorForDirectory(): void
     {
+        // join() = присоединение каталога → hasTrailingSeparator = true,
+        // toString() по умолчанию это отражает.
         $path   = (new Path('base/'))->setTrailingSeparator(true);
         $joined = $path->join('child');
 
+        $this->assertTrue($joined->hasTrailingSeparator);
+        $this->assertSame('base/child/', $joined->toString());
+    }
+
+    public function testJoinCanSuppressTrailingSeparator(): void
+    {
+        // Второй аргумент явно подавляет завершающий разделитель —
+        // для склейки пути к файлу.
+        $joined = Path::create('base')->join('html/index.php', trailingSeparator: false);
+
         $this->assertFalse($joined->hasTrailingSeparator);
+        $this->assertSame('base/html/index.php', $joined->toString());
     }
 
     public function testJoinNameForcesNoTrailingSeparator(): void
@@ -211,13 +194,115 @@ class PathTest extends TestCase
     public function testJoinWithPathInterfaceInstance(): void
     {
         // join() принимает mixed — можно передать Path.
-        // Тогда он НЕ вызывает explode (не строка), идёт напрямую в new self()
-        // где validateAtom получит PathInterface и вызовет __toString().
+        // Он стрингифицируется иммутабельно и режется на атомы.
         $base  = new Path('root');
         $child = new Path('a/b/c');
 
         $result = $base->join($child);
-        $this->assertSame('root/a/b/c', $result->toString());
+        $this->assertSame('root/a/b/c/', $result->toString());
+    }
+
+    public function testJoinDoesNotMutateSourcePath(): void
+    {
+        $source = new Path('a/b/');
+        $source->join('c');
+
+        $this->assertTrue($source->hasTrailingSeparator);
+        $this->assertSame(['a', 'b'], $source->atoms);
+    }
+
+    // =========================================================================
+    // Нормализация путей (конверсия относительных) — как в обычной ОС:
+    //  - '.' и пустые атомы нейтрализуются;
+    //  - '..' выталкивает предыдущий атом;
+    //  - выше корня подняться нельзя: на корне '..' для абсолютного пути
+    //    отбрасывается, для относительного остаётся как ссылка на родителя.
+    // Применяется в конструкторе, в join() и при экспорте.
+    // =========================================================================
+
+    public function testJoinDotDotNeutralizesPreviousSegment(): void
+    {
+        $path = Path::create('base')->join('dir')->join('..');
+
+        $this->assertSame('base/', $path->toString());
+        $this->assertSame(['base'], $path->atoms);
+    }
+
+    public function testJoinDotDotAtRelativeRootStaysAtRoot(): void
+    {
+        $path = Path::create('foo')->join('..');
+
+        $this->assertSame('', $path->toString());
+        $this->assertFalse((bool)$path->isAbsolutePath);
+        $this->assertEmpty($path->atoms);
+    }
+
+    public function testJoinDotDotAtAbsoluteRootStaysAtRoot(): void
+    {
+        $this->assertSame('/', Path::create('/')->join('..')->toString());
+        $this->assertSame('/', Path::create('/foo')->join('..')->toString());
+    }
+
+    public function testJoinDotDotOnAbsolutePathPopsLastAtom(): void
+    {
+        $this->assertSame('/foo/', Path::create('/foo/bar')->join('..')->toString());
+    }
+
+    public function testJoinDotDotFromRelativeRootGoesToParent(): void
+    {
+        // относительный корень '' + '..' — ссылка на родителя (как cd ..)
+        $this->assertSame('../', Path::create('foo')->join('..')->join('..')->toString());
+    }
+
+    public function testConstructorNormalizesDotAndParent(): void
+    {
+        $this->assertSame('a/b', (new Path('a/./b'))->toString());
+        $this->assertSame('a/c', (new Path('a/b/../c'))->toString());
+        $this->assertSame('', (new Path('a/b/../..'))->toString());
+        $this->assertSame('..', (new Path('a/b/../../..'))->toString());
+        $this->assertSame('', (new Path('foo/..'))->toString());
+    }
+
+    public function testConstructorKeepsParentReferenceForRelative(): void
+    {
+        // '..' в начале относительного пути — валидная ссылка на родителя
+        $this->assertSame('../foo', (new Path('../foo'))->toString());
+    }
+
+    public function testAbsoluteLeadingDotDotClampedAtRoot(): void
+    {
+        $this->assertSame('/', (new Path('/..'))->toString());
+        $this->assertSame('/bar', (new Path('/../bar'))->toString());
+    }
+
+    public function testJoinNormalizesNestedDotDot(): void
+    {
+        $this->assertSame('base/', Path::create('base')->join(['dir', '..'])->toString());
+        $this->assertSame('base/', Path::create('base')->join('dir/..')->toString());
+    }
+
+    public function testUrlNotSupportedByPath(): void
+    {
+        // URL-логика вынесена в отдельный класс Url; Path не знает о схеме.
+        // Строка с '://' схлопывается как обычный путь — специальной обработки нет.
+        $path = new Path('https://example.com/a//b');
+
+        $this->assertSame('https:/example.com/a/b', $path->toString());
+    }
+
+    public function testFromFactoryIsSynonymOfCreate(): void
+    {
+        $this->assertSame('/a/b', Path::from('/a/b')->toString());
+        $this->assertSame('a/b', Path::from('a/b')->toString());
+
+        $source = new Path('a/b/');
+        $copy   = Path::from($source);
+
+        // флаг round-trip'ится; toString() по умолчанию уважает его
+        $this->assertTrue($copy->hasTrailingSeparator);
+        $this->assertSame('a/b/', $copy->toString());
+        $this->assertSame('a/b', $copy->toString(false));
+        $this->assertTrue($source->hasTrailingSeparator);
     }
 
     // =========================================================================
@@ -316,17 +401,13 @@ class PathTest extends TestCase
 
     public function testExportOverridesHasTrailingSeparator(): void
     {
-        // toString(true) передаёт true в export(), который перекрывает
-        // hasTrailingSeparator инстанса.
+        // toString(true) добавляет слэш только в вывод, но НЕ мутирует
+        // hasTrailingSeparator инстанса — класс остаётся иммутабельным.
         $path = new Path('foo/bar');
         $path->setTrailingSeparator(false);
 
-        // Явная передача true в toString должна добавить слэш
         $this->assertStringEndsWith('/', $path->toString(true));
-        // Но флаг инстанса НЕ должен был измениться... или должен?
-        // По коду export() МУТИРУЕТ $this->hasTrailingSeparator!
-        // Это потенциальный баг — фиксируем текущее поведение:
-        $this->assertTrue($path->hasTrailingSeparator); // мутация произошла
+        $this->assertFalse($path->hasTrailingSeparator); // мутации нет
     }
 
     public function testToStringDefaultDoesNotAddTrailingSeparator(): void
@@ -387,7 +468,7 @@ class PathTest extends TestCase
     public function testSimpleCreatePath()
     {
         $this->assertEquals(
-            '/var/www/47news',
+            '/var/www/47news/',
             Path::create('/var/www/')->join('47news')->toString()
         );
     }
@@ -400,7 +481,7 @@ class PathTest extends TestCase
     {
         $p = Path::create('/var/www/')->join('47news');
         $this->assertEquals(
-            '/var/www/47news/vendor',
+            '/var/www/47news/vendor/',
             Path::create($p)->join('vendor')->toString()
         );
     }
@@ -412,7 +493,7 @@ class PathTest extends TestCase
     public function test3()
     {
         $this->assertEquals(
-            '/var/www/frontend/images',
+            '/var/www/frontend/images/',
             Path::create('/var/www/')->join(Path::create('/frontend/images/'))->toString()
         );
     }
@@ -443,5 +524,22 @@ class PathTest extends TestCase
                 ->toString()
         );
     }
+
+    /**
+     * @return void
+     * @testdox Path from Path instance, join subpath by Path instance, join path like file, join filename
+     */
+    public function test6()
+    {
+        $this->assertEquals(
+            '/var/www/data/subdata/xxx/data/data.txt/test.txt',
+            Path::create(Path::create('/var/www/')->join('data'))
+                ->join(Path::create('/subdata/xxx', true))
+                ->join(Path::create('data')->join('data.txt'))
+                ->joinName('test.txt')
+                ->toString()
+        );
+    }
+
 
 }

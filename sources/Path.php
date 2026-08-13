@@ -48,6 +48,58 @@ class Path implements PathInterface
     }
 
     /**
+     * Нормализация набора атомов, как это делает обычная ОС:
+     *  - '.' и пустые атомы нейтрализуются (выбрасываются);
+     *  - '..' выталкивает предыдущий атом;
+     *  - выше корня подняться нельзя: на пустом стеке '..'
+     *    для абсолютного пути отбрасывается (корень '/'),
+     *    для относительного — остаётся (ссылка на родителя).
+     *
+     * @param array $atoms
+     * @param ?bool $isAbsolutePath
+     *
+     * @return array
+     */
+    private function normalizeAtoms(array $atoms, ?bool $isAbsolutePath = null): array
+    {
+        $isAbsolute = (bool)$isAbsolutePath;
+        $stack = [];
+
+        foreach ($atoms as $atom) {
+            if ('..' === $atom) {
+                $last = $stack[count($stack) - 1] ?? null;
+
+                // пустой стек: не ниже корня
+                if (null === $last) {
+                    if ($isAbsolute) {
+                        continue;
+                    }
+
+                    $stack[] = '..';
+                    continue;
+                }
+
+                // ссылка на родителя за родителем: '../..'
+                if ('..' === $last) {
+                    $stack[] = '..';
+                    continue;
+                }
+
+                array_pop($stack);
+                continue;
+            }
+
+            if ('' === $atom || '.' === $atom) {
+                continue;
+            }
+
+            $stack[] = $atom;
+        }
+
+        return $stack;
+    }
+
+    /**
      * Экспорт экземпляра Path в строку
      *
      * @param bool|null $hasTrailingSeparator
@@ -56,35 +108,30 @@ class Path implements PathInterface
      */
     private function export(?bool $hasTrailingSeparator = null): string
     {
-        // если переданный аргумент НЕ null - он перекрывает предыдущие настройки
-        if (!is_null($hasTrailingSeparator)) {
-            $this->hasTrailingSeparator = $hasTrailingSeparator;
-        }
+        $hasTS = ($hasTrailingSeparator ?? $this->hasTrailingSeparator) ? self::ATOM_SEPARATOR : '';
+        $isAP = $this->isAbsolutePath ? self::ATOM_SEPARATOR : '';
 
-        $hasTS = $this->hasTrailingSeparator ? DIRECTORY_SEPARATOR : '';
-        $isAP = $this->isAbsolutePath ? DIRECTORY_SEPARATOR : '';
+        $atoms = $this->normalizeAtoms($this->atoms, $this->isAbsolutePath);
 
         $path
             = $isAP
-            . implode(self::ATOM_SEPARATOR, $this->atoms)
-            . $hasTS;
+            . implode(self::ATOM_SEPARATOR, $atoms)
+            . (!empty($atoms) ? $hasTS : '');
 
-        if (str_contains($path, ':||')) {
-            $path = preg_replace('#:\|\|#', '://', $path);
-        } else {
-            $path = preg_replace('#' . self::ATOM_SEPARATOR . '+#', self::ATOM_SEPARATOR, $path);
-        }
-
-        return $path;
+        return preg_replace('#' . self::ATOM_SEPARATOR . '+#', self::ATOM_SEPARATOR, $path);
     }
 
 
     /**
-     * @param bool $hasTrailingSeparator
+     * Экспорт в строку. По умолчанию (null) вывод уважает внутренний флаг
+     * hasTrailingSeparator; явный true/false принудительно добавляет/снимает
+     * завершающий разделитель. Флаг инстанса не мутирует.
+     *
+     * @param bool|null $hasTrailingSeparator
      *
      * @return string
      */
-    public function toString(bool $hasTrailingSeparator = false): string
+    public function toString(?bool $hasTrailingSeparator = null): string
     {
         return $this->export($hasTrailingSeparator);
     }
@@ -106,7 +153,7 @@ class Path implements PathInterface
      */
     public function setTrailingSeparator(bool $is_present = true):Path
     {
-        $this->hasTrailingSeparator = (bool)$is_present;
+        $this->hasTrailingSeparator = $is_present;
         return $this;
     }
 
@@ -157,20 +204,34 @@ class Path implements PathInterface
         ?bool $hasTrailingSeparator = null
     ): Path
     {
-        if ($path instanceof Path) {
-            $path = $path->toString(true);
-        }
+        return new self($path, $isAbsolutePath, $hasTrailingSeparator);
+    }
 
+    /**
+     * Фабричный метод-синоним create(): принимает строку, массив или инстанс Path.
+     * Переданный Path стрингифицируется иммутабельно (с текущим трейлинг-сепаратором),
+     * исходный инстанс не мутируется.
+     *
+     * @param Path|string|array $path
+     * @param ?bool $isAbsolutePath
+     * @param ?bool $hasTrailingSeparator
+     *
+     * @return Path
+     */
+    public static function from(
+        Path|string|array $path,
+        ?bool $isAbsolutePath = null,
+        ?bool $hasTrailingSeparator = null
+    ): Path
+    {
         return new self($path, $isAbsolutePath, $hasTrailingSeparator);
     }
 
     /**
      * Path constructor
      *
-     * Что делать с попыткой склейки URL-схемы через Path?
-     * a) правильный путь: сделать свой класс для склейки URL-ов
-     * б) костыль: если есть схема - менять :// на :|| (в имени нормального файла такого не бывает), а при выводе строки менять обратно.
-     *    Используем костыль
+     * Принимает путь как строку, массив сегментов или другой экземпляр Path.
+     * Только файловые пути — работа с URL вынесена в отдельный класс.
      *
      * @param $path - строка | массив строк | массив элементов (строка / экземпляр PathInterface)
      */
@@ -183,15 +244,15 @@ class Path implements PathInterface
         $atoms = [];
 
         if ($path instanceof Path) {
-            $path = $path->toString();
+            // иммутабельная стрингификация: экспорт перезапишет флаг тем же значением
+            $path = $path->toString($path->hasTrailingSeparator);
         }
 
         if (is_string($path)) {
-            if (str_contains($path, '://')) {
-                $path = str_replace('://', ':||', $path);
+            // regex только когда есть что схлопывать
+            if (str_contains($path, '//')) {
+                $path = preg_replace('#/+#', '/', $path);
             }
-
-            $path = preg_replace('#/+#', '/', $path);
 
             if ('' === $path) {
                 $isAbsolutePath = true;
@@ -209,14 +270,16 @@ class Path implements PathInterface
                 --$numAtoms;
             }
 
-            if ('' === $path[$numAtoms - 1]) {
-                $hasTrailingSeparator = (!$isAbsolutePath || $numAtoms > 1);
-                array_pop($path);
-            } else {
-                $hasTrailingSeparator = false;
+            // автоопределение завершающего разделителя — только если флаг не задан явно
+            if (is_null($hasTrailingSeparator)) {
+                if ('' === $path[$numAtoms - 1]) {
+                    $hasTrailingSeparator = (!$isAbsolutePath || $numAtoms > 1);
+                    array_pop($path);
+                } else {
+                    $hasTrailingSeparator = false;
+                }
             }
         }
-
 
         foreach ($path as $path_atom) {
             $_atom = $this->validateAtom($path_atom);
@@ -226,21 +289,64 @@ class Path implements PathInterface
             }
         }
 
+        // нормализация на момент создания: '.' / '..' / пустые атомы
+        $atoms = $this->normalizeAtoms($atoms, $isAbsolutePath);
+
+        // на пустом пути завершающий разделитель не имеет смысла
+        if ([] === $atoms) {
+            $hasTrailingSeparator = false;
+        }
+
         $this->atoms                = $atoms;
         $this->isAbsolutePath       = $isAbsolutePath;
         $this->hasTrailingSeparator = $hasTrailingSeparator;
     }
 
-    public function join(mixed $data): Path
+    /**
+     * Приводит данные join-а к плоскому списку атомов.
+     * Path стрингифицируется иммутабельно (с текущим трейлинг-сепаратором),
+     * строка режется по разделителю, массив используется как есть.
+     *
+     * @param mixed $data
+     *
+     * @return array
+     */
+    private static function dataToAtoms(mixed $data): array
     {
-        if (is_string($data)) {
-            $data = explode(DIRECTORY_SEPARATOR, $data);
+        if ($data instanceof Path) {
+            $data = $data->toString($data->hasTrailingSeparator);
+        } elseif ($data instanceof PathInterface) {
+            $data = (string)$data;
         }
 
+        if (is_string($data)) {
+            return explode(self::ATOM_SEPARATOR, trim($data, self::ATOM_SEPARATOR));
+        }
+
+        if (is_array($data)) {
+            return $data;
+        }
+
+        return [$data];
+    }
+
+    /**
+     * Присоединяет сегмент пути. По умолчанию трактуется как КАТАЛОГ:
+     * результат получает hasTrailingSeparator = true (joinName() — имя файла).
+     * Явный аргумент $trailingSeparator переопределяет поведение, например
+     * join('html/index.php', trailingSeparator: false).
+     *
+     * @param mixed  $data
+     * @param ?bool  $trailingSeparator
+     *
+     * @return Path
+     */
+    public function join(mixed $data, ?bool $trailingSeparator = null): Path
+    {
         return new self(
-            array_merge($this->atoms, [$data]),
+            array_merge($this->atoms, self::dataToAtoms($data)),
             $this->isAbsolutePath,
-            $this->hasTrailingSeparator
+            $trailingSeparator ?? true
         );
     }
 
@@ -251,12 +357,8 @@ class Path implements PathInterface
      */
     public function joinName(mixed $data): Path
     {
-        if (is_string($data)) {
-            $data = explode(DIRECTORY_SEPARATOR, $data);
-        }
-
         return new self(
-            array_merge($this->atoms, [$data]),
+            array_merge($this->atoms, self::dataToAtoms($data)),
             $this->isAbsolutePath,
             false
         );
@@ -288,7 +390,7 @@ class Path implements PathInterface
      */
     public function makePath(int $access_rights = 0777):bool
     {
-        $path = $this->toString(); // не нужно?
+        $path = $this->toString();
 
         return
             is_dir($path) ||

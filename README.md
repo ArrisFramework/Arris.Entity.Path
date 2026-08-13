@@ -1,12 +1,16 @@
 # Arris\Entity\Path
 
-Утилитарный класс для построения и манипуляции файловыми путями. Поддерживает как обычные пути файловой системы, так и URL-схемы (`https://`, `ftp://` и т.д.).
+Утилитарный класс для построения и манипуляции файловыми путями.
+
+NB: Документация сделана нейросетью, хотя код написан руками.
 
 ---
 
 ## Установка
 
-Класс входит в состав пакета `arris/entity`. Подключается через автозагрузчик Composer:
+```
+composer require karelwintersky/arris.entity.path
+```
 
 ```php
 use Arris\Entity\Path;
@@ -25,13 +29,10 @@ echo $path; // /var/www/html
 $path = Path::create('uploads/images');
 echo $path->toString(); // uploads/images
 
-// Соединить с подпутём
-$full = Path::create('/var/www')->join('html/index.php');
+// Соединить с подпутём.
+// join() по умолчанию = каталог (завершающий '/'); для файла — trailingSeparator: false
+$full = Path::create('/var/www')->join('html/index.php', trailingSeparator: false);
 echo $full; // /var/www/html/index.php
-
-// URL-адрес тоже работает
-$url = new Path('https://cdn.example.com/assets/app.js');
-echo $url; // https://cdn.example.com/assets/app.js
 ```
 
 ---
@@ -69,18 +70,25 @@ $copy = new Path($existingPath);
 
 Множественные слэши автоматически схлопываются: `foo//bar///baz` → `foo/bar/baz`.
 
-### Фабричный метод `create()`
+### Фабричные методы `create()` / `from()`
 
 ```php
 Path::create(string|array|Path $path, ?bool $isAbsolutePath = null, ?bool $hasTrailingSeparator = null): Path
+Path::from(string|array|Path $path, ?bool $isAbsolutePath = null, ?bool $hasTrailingSeparator = null): Path
 ```
 
-Эквивалентен конструктору, но удобнее для цепочек вызовов:
+Эквивалентны конструктору (и друг другу), но удобнее для цепочек вызовов:
 
 ```php
 $path = Path::create('/var/www')
     ->setTrailingSeparator(true);
+
+$copy = Path::from($existingPath); // то же, что new Path($existingPath)
 ```
+
+> **Иммутабельность:** переданный инстанс `Path` стрингифицируется без мутации исходника
+> (через `toString()` с его текущим трейлинг-сепаратором). Это касается конструктора,
+> `create()`, `from()` и `join()`.
 
 ---
 
@@ -88,17 +96,18 @@ $path = Path::create('/var/www')
 
 ### Получение строки
 
-#### `toString(bool $hasTrailingSeparator = false): string`
+#### `toString(?bool $hasTrailingSeparator = null): string`
 
-Экспортирует путь в строку. Аргумент позволяет принудительно добавить завершающий разделитель:
+Экспортирует путь в строку. По умолчанию (`null`) уважает внутренний флаг `hasTrailingSeparator`:
+путь-каталог выведется с завершающим разделителем. Явные `true`/`false` принудительно
+добавляют/снимают разделитель в выводе (флаг инстанса не меняется):
 
 ```php
-$p = new Path('/var/www/html');
-$p->toString();       // /var/www/html
-$p->toString(true);   // /var/www/html/
+$p = new Path('foo/bar/');
+$p->toString();       // foo/bar/
+$p->toString(false);  // foo/bar
+$p->toString(true);   // foo/bar/
 ```
-
-> **Внимание:** вызов `toString(true)` мутирует внутренний флаг `$hasTrailingSeparator`.
 
 #### `__toString(): string`
 
@@ -112,18 +121,20 @@ echo new Path('/etc/nginx'); // /etc/nginx
 
 ### Соединение путей
 
-#### `join(mixed $data): Path`
+#### `join(mixed $data, ?bool $trailingSeparator = null): Path`
 
-Возвращает **новый** экземпляр с добавленным сегментом. Наследует флаги `isAbsolutePath` и `hasTrailingSeparator` из текущего объекта.
+Возвращает **новый** экземпляр с добавленным сегментом. По умолчанию трактуется как
+присоединение **каталога**: результат получает `hasTrailingSeparator = true`. Явный
+`$trailingSeparator` переопределяет это поведение — например, для склейки пути к файлу.
 
 ```php
 $base = new Path('/var/www');
-$full = $base->join('html');
-echo $full; // /var/www/html
+$dir  = $base->join('html');           // /var/www/html/
+$file = $base->join('html/index.php', trailingSeparator: false); // /var/www/html/index.php
 
 // Можно передать массив, строку или Path
-$base->join(['assets', 'css']);  // /var/www/assets/css
-$base->join(new Path('logs'));   // /var/www/logs
+$base->join(['assets', 'css']);  // /var/www/assets/css/
+$base->join(new Path('logs'));   // /var/www/logs/
 ```
 
 #### `joinName(mixed $data): Path`
@@ -134,6 +145,27 @@ $base->join(new Path('logs'));   // /var/www/logs
 $dir  = new Path('/var/www/');
 $file = $dir->joinName('index.php');
 echo $file; // /var/www/index.php
+```
+
+---
+
+### Нормализация путей (конверсия относительных)
+
+При создании, соединении и экспорте путь приводится к «актуальному» виду, как это делает обычная ОС:
+
+- Сегмент `.` и пустые сегменты нейтрализуются: `foo/./bar` → `foo/bar`.
+- Сегмент `..` выталкивает предыдущий: `a/b/../c` → `a/c`.
+- **Выше корня подняться нельзя.** На корне `..` для абсолютного пути отбрасывается
+  (`/foo` → `/`), а для относительного — остаётся как ссылка на родителя
+  (`../foo` остаётся `../foo`, как `cd ..` в оболочке).
+
+```php
+Path::create('base')->join('dir')->join('..');        // base/
+Path::create('/foo/bar')->join('..');                 // /foo/
+Path::create('foo')->join('..');                      // '' (относительный корень)
+new Path('a/b/../c');                                 // a/c
+new Path('../foo');                                   // ../foo
+new Path('/..');                                      // /
 ```
 
 ---
@@ -155,7 +187,8 @@ echo $path; // /foo/bar
 ```php
 $path = new Path('/var/www');
 $path->setTrailingSeparator(true);
-echo $path->toString(true); // /var/www/
+echo $path;              // /var/www/  (флаг уважается по умолчанию)
+echo $path->toString(false); // /var/www
 ```
 
 #### `setOptions(array $options): Path`
@@ -175,12 +208,12 @@ $path->setOptions([
 
 ### Проверка файловой системы
 
-#### `isPresent(): bool`
+#### `isDirectory(): bool`
 
 Возвращает `true`, если по данному пути существует **директория**.
 
 ```php
-if ((new Path('/var/log'))->isPresent()) { /* ... */ }
+if ((new Path('/var/log'))->isDirectory()) { /* ... */ }
 ```
 
 #### `isFile(): bool`
@@ -211,18 +244,12 @@ $created = (new Path('/tmp/app/cache'))->makePath(0755);
 
 ---
 
-## Поддержка URL
+## URL-адреса
 
-Класс содержит внутренний механизм («костыль») для работы с URL-схемами: `://` при разборе заменяется на `:||`, а при экспорте возвращается обратно. Это позволяет использовать `Path` для сборки URL, хотя для полноценной работы с URL рекомендуется использовать специализированный класс.
-
-```php
-$url = new Path('https://example.com/api/v1');
-echo $url; // https://example.com/api/v1
-
-// Двойной слэш в пути (не в схеме) схлопывается
-$url = new Path('https://cdn.example.com/a//b');
-echo $url; // https://cdn.example.com/a/b
-```
+Класс работает только с файловыми путями. Легаси-поддержка URL (`://` → `:||`-костыль)
+вынесена из `Path` в отдельный класс `Arris\Entity\Url` (схема+хост — корень, `join()`,
+нормализация `..`/`.`). Он не входит в состав пакета — используйте при необходимости
+как самостоятельную заготовку.
 
 ---
 
@@ -230,15 +257,17 @@ echo $url; // https://cdn.example.com/a/b
 
 - PHP **8.2+**
 - Реализует интерфейс `PathInterface`
-- Разделитель сегментов: `DIRECTORY_SEPARATOR` (на Unix — `/`, на Windows — `\`)
+- Разделитель сегментов: `ATOM_SEPARATOR = '/'` — используется для разбора, склейки и экспорта
 
 ---
 
 ## Известные особенности поведения
 
-- `toString(true)` **мутирует** объект — флаг `hasTrailingSeparator` изменяется внутри. Если нужно неизменяемое поведение, используйте `Path::create($this)->toString(true)`.
-- Сегмент `.` (точка) превращается во внутренний пустой атом `''`. При экспорте двойной разделитель схлопывается — итоговая строка остаётся корректной.
+- `toString()` по умолчанию уважает внутренний флаг `hasTrailingSeparator`; явные `true`/`false` принудительно добавляют/снимают разделитель в выводе — флаг инстанса не мутирует.
+- `join()` по умолчанию трактует данные как каталог (`hasTrailingSeparator = true`); для склейки пути к файлу передавайте `trailingSeparator: false`. `joinName()` всегда сбрасывает флаг в `false`.
+- Сегмент `.` (точка) нейтрализуется при нормализации и не попадает в `$atoms` (раньше превращался во внутренний пустой атом `''`).
 - Пустой атом (`''`) в середине массива сегментов при проходе через `validateAtom` не добавляется в `$atoms`.
+- Публичное свойство `$atoms` можно мутировать напрямую — но при экспорте (`toString`) атомы всё равно нормализуются, так что `'..'`/`'.'` не уйдут в итоговую строку.
 
 ---
 
